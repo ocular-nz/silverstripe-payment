@@ -342,16 +342,9 @@ class PaymentProcessor_GatewayHosted extends PaymentProcessor
      */
     public function complete($request)
     {
-        // Reconstruct the payment object
-        $this->payment = Payment::get()->byID($request->param('OtherID'));
-
-        // Reconstruct the gateway object
-        $methodName = $request->param('ID');
-        $this->gateway = PaymentFactory::get_gateway($methodName);
-
-        // Query the gateway for the payment result
-        $result = $this->gateway->check($request);
-        $this->payment->updateStatus($result);
+        if (!$this->applyGatewayResult($request)) {
+            return $this->redirectUnchanged();
+        }
 
         $customer = Customer::currentUser();
         if (!empty($customer)) {
@@ -371,20 +364,51 @@ class PaymentProcessor_GatewayHosted extends PaymentProcessor
      */
     public function cancel($request)
     {
-        // Reconstruct the payment object
-        $this->payment = Payment::get()->byID($request->param('OtherID'));
-
-        // Reconstruct the gateway object
-        $methodName = $request->param('ID');
-        $this->gateway = PaymentFactory::get_gateway($methodName);
-
-        // Query the gateway for the payment result
-        $result = $this->gateway->check($request);
-
-        // Update status on the payment
-        $this->payment->updateStatus($result);
+        if (!$this->applyGatewayResult($request)) {
+            return $this->redirectUnchanged();
+        }
 
         // Do redirection
         $this->doRedirect();
+    }
+
+    /**
+     * Asks the gateway what happened to the payment named in the return URL and records the answer.
+     *
+     * The return URLs need no login and payment IDs are easy to guess, so a request on its own proves nothing.
+     * The payment only changes when the gateway gives an answer for it: a payment that has already succeeded
+     * stays as it is, and so does one the gateway has nothing to say about (no result, or a result for another
+     * payment). Otherwise anyone could mark a paid order unpaid, or use up an order's after-payment handling
+     * while its customer is still at the gateway.
+     *
+     * @return bool whether the payment was updated from the gateway's answer
+     */
+    protected function applyGatewayResult(HTTPRequest $request): bool
+    {
+        $this->payment = Payment::get()->byID((int)$request->param('OtherID'));
+        if (!$this->payment) {
+            $this->httpError(404);
+        }
+
+        if ($this->payment->Status === Payment::SUCCESS) {
+            return false;
+        }
+
+        $this->gateway = PaymentFactory::get_gateway($request->param('ID'));
+        $result = $this->gateway->check($request);
+        if ($result instanceof PaymentGateway_Incomplete) {
+            return false;
+        }
+
+        $this->payment->updateStatus($result);
+        return true;
+    }
+
+    /**
+     * Sends the visitor on without touching the payment or running the after-payment handling
+     */
+    protected function redirectUnchanged()
+    {
+        return Controller::curr()->redirect($this->getRedirectURL() ?: Director::baseURL());
     }
 }
